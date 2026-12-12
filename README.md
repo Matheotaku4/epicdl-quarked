@@ -822,7 +822,8 @@ Tests cover:
 
 The release workflow (`.github/workflows/release.yml`) builds a static
 `x86_64-unknown-linux-musl` binary on every `v*` tag, checks its SHA-256 and publishes the archive
-with generated release notes.
+with generated release notes. A push to the `release` branch does the same and creates the tag from
+`Cargo.toml`; use it when protected tag pushes are unavailable.
 
 ---
 
