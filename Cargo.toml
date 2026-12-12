@@ -1,0 +1,50 @@
+[package]
+name = "epicdl"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Native Rust Epic Games library, downloader, cloud-save and achievement client for Quark"
+license = "MIT"
+repository = "https://github.com/Matheotaku4/epicdl-quarked"
+readme = "README.md"
+keywords = ["epic-games", "quark", "linux", "launcher", "cloud-saves"]
+categories = ["command-line-utilities", "games"]
+
+[lib]
+name = "epicdl"
+path = "src/lib.rs"
+
+[[bin]]
+name = "epicdl"
+path = "src/main.rs"
+
+[dependencies]
+aes = "0.8"
+aes-gcm = "0.10"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+clap = { version = "4", features = ["derive"] }
+crc32fast = "1"
+flate2 = "1"
+futures = "0.3"
+hex = "0.4"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "time", "sync", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+walkdir = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
