@@ -4,6 +4,10 @@ on:
   push:
     tags:
       - "v*"
+    # A release branch lets maintainers publish when protected tag pushes
+    # are unavailable. The workflow creates the tag from Cargo.toml's version.
+    branches:
+      - release
 
 permissions:
   contents: read
@@ -16,6 +20,8 @@ jobs:
   build:
     name: Build static Linux binary
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.package.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -46,6 +52,7 @@ jobs:
         run: cargo build --release --locked --target "$TARGET"
 
       - name: Package
+        id: package
         run: |
           set -euo pipefail
           VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
@@ -64,6 +71,7 @@ jobs:
           (cd "dist/${NAME}" && ./epicdl --version)
           echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
           echo "NAME=${NAME}" >> "$GITHUB_ENV"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -89,12 +97,21 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', needs.build.outputs.version) }}
         run: |
           set -euo pipefail
           shopt -s nullglob
           files=(dist/*.tar.gz dist/*.sha256)
-          gh release create "${GITHUB_REF_NAME}" "${files[@]}" \
+          if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} already exists."
+            exit 0
+          fi
+          target=()
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            target=(--target "${GITHUB_SHA}")
+          fi
+          gh release create "${RELEASE_TAG}" "${files[@]}" \
             --repo "${GITHUB_REPOSITORY}" \
-            --title "epicdl ${GITHUB_REF_NAME}" \
+            --title "epicdl ${RELEASE_TAG}" \
             --generate-notes \
-            --verify-tag
+            "${target[@]}"
