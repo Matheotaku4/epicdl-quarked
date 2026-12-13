@@ -1,6 +1,6 @@
 [package]
 name = "epicdl"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.85"
 description = "Native Rust Epic Games library, downloader, cloud-save and achievement client for Quark"

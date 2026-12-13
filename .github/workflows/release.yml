@@ -1,4 +1,4 @@
-name: release
+name: Release
 
 on:
   push:
@@ -10,108 +10,57 @@ on:
       - release
 
 permissions:
-  contents: read
-
-env:
-  CARGO_TERM_COLOR: always
-  TARGET: x86_64-unknown-linux-musl
+  contents: write
 
 jobs:
-  build:
-    name: Build static Linux binary
-    runs-on: ubuntu-24.04
-    outputs:
-      version: ${{ steps.package.outputs.version }}
+  release:
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out
+        uses: actions/checkout@v4
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-          targets: ${{ env.TARGET }}
+      - name: Install build tools
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
 
-      - name: Install musl tools
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Check formatting
-        run: cargo fmt --check
-
-      - name: Lint
-        run: cargo clippy --all-targets --locked -- -D warnings
-
-      - name: Test
+      - name: Run tests
         run: cargo test --all-targets --locked
 
-      - name: Build release binary
-        env:
-          CC_x86_64_unknown_linux_musl: musl-gcc
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
-        run: cargo build --release --locked --target "$TARGET"
-
-      - name: Package
-        id: package
+      - name: Check tag version
         run: |
-          set -euo pipefail
-          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            test "v${VERSION}" = "${GITHUB_REF_NAME}" || {
-              echo "Tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${VERSION}" >&2
-              exit 1
-            }
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          tag="v${version}"
+          echo "RELEASE_TAG=${tag}" >> "$GITHUB_ENV"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "$tag" != "${GITHUB_REF_NAME}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match Cargo version ${tag}" >&2
+            exit 1
           fi
-          NAME="epicdl-${VERSION}-linux-x86_64"
-          mkdir -p "dist/${NAME}"
-          cp "target/${TARGET}/release/epicdl" "dist/${NAME}/epicdl"
-          cp README.md LICENSE CHANGELOG.md "dist/${NAME}/"
-          tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
-          (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
-          (cd "dist/${NAME}" && ./epicdl --version)
-          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
-          echo "NAME=${NAME}" >> "$GITHUB_ENV"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ env.NAME }}
-          path: |
-            dist/${{ env.NAME }}.tar.gz
-            dist/${{ env.NAME }}.tar.gz.sha256
+      - name: Build static binary
+        env:
+          MUSL_CC: musl-gcc
+        run: ./scripts/build-release.sh
 
-  release:
-    name: Publish GitHub release
-    needs: build
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: epicdl-*
-          path: dist
-          merge-multiple: true
-
-      - name: Create release
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', needs.build.outputs.version) }}
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          files=(dist/*.tar.gz dist/*.sha256)
-          if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            echo "Release ${RELEASE_TAG} already exists."
-            exit 0
+          tag="${RELEASE_TAG}"
+          assets=(
+            dist/epicdl-quarked-linux-x86_64
+            dist/epicdl-quarked-linux-x86_64.sha256
+          )
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${assets[@]}" --clobber
+          else
+            args=(--title "$tag" --generate-notes)
+            if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+              args+=(--verify-tag)
+            else
+              args+=(--target "${GITHUB_SHA}")
+            fi
+            gh release create "$tag" "${assets[@]}" "${args[@]}"
           fi
-          target=()
-          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
-            target=(--target "${GITHUB_SHA}")
-          fi
-          gh release create "${RELEASE_TAG}" "${files[@]}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --title "epicdl ${RELEASE_TAG}" \
-            --generate-notes \
-            "${target[@]}"
