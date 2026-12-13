@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.1 - 2026-12-13
+
+Release packaging now matches `gogdl-quarked`.
+
+### Changed
+
+- The GitHub release is named after its tag, and contains the flat
+  `epicdl-quarked-linux-x86_64` binary plus its `.sha256` checksum.
+- `scripts/build-release.sh` builds and packages the single-file executable.
+- The README follows the `gogdl-quarked` section order and install format.
+
 ## 0.1.0 - 2026-12-12
 
 First release. Native Rust replacement for the Python Legendary CLI inside

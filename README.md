@@ -1,20 +1,24 @@
-# epicdl
+# epicdl-quarked
 
-**A native Rust Epic Games client for Linux, built for Quark.**
+A from-scratch Rust client for Epic Games on Linux. It downloads Windows Epic
+games, synchronizes cloud saves, reads achievements and playtime, and prepares
+the launch parameters Epic titles expect.
 
-`epicdl` replaces the Python [Legendary](https://github.com/legendary-gl/legendary) CLI inside
-[Quark](https://github.com/Matheotaku4/Quark). Authentication, the owned library, Windows game
-installation, launch parameters, Epic cloud saves, achievements, playtime and the EOS overlay all
-run in one Linux binary. Quark does not need Python, a managed Legendary download, a subprocess
-or a call to `legendary.gl` at runtime.
+`epicdl-quarked` is part of the [Quark](https://github.com/Matheotaku4/Quark)
+ecosystem. It is both:
 
-> **Platform:** Linux x86_64 only. There is no Windows or macOS build and none is planned.
-> Windows *games* are supported: they are installed on Linux and run through Proton, Wine or
-> umu-launcher, exactly like the rest of Quark's library.
+- **`epicdl`** — an async Rust library that Quark calls in-process, without
+  Python and without parsing another program's output;
+- **`epicdl`** — a command-line program for scripts, debugging and headless
+  systems.
 
-**Status:** 0.1.0, first release. The library, installer, manifest format, cloud saves and
-achievement merge are covered by unit tests. Live Epic endpoints cannot be tested without a real
-account, so treat the first signed-in runs as validation.
+> **Platform:** Linux x86_64 only. There is no Windows or macOS build and no
+> plan to add one. Games themselves are the **Windows** builds and are meant to
+> run through Proton, Wine or another compatibility layer managed by Quark.
+
+> **Status:** 0.1.1. The manifest, chunk, install, cloud-save, launch and
+> Quark-shape paths are covered by unit tests. A real Epic account is required
+> for the live endpoints. See [Limitations](#limitations).
 
 ---
 
@@ -22,330 +26,326 @@ account, so treat the first signed-in runs as validation.
 
 - [Why this project exists](#why-this-project-exists)
 - [Features](#features)
-- [Requirements](#requirements)
 - [Install](#install)
-- [First run: sign in](#first-run-sign-in)
-- [Commands](#commands)
-- [Installing and updating games](#installing-and-updating-games)
-- [Launching games](#launching-games)
-- [Cloud saves](#cloud-saves)
-- [Achievements and playtime](#achievements-and-playtime)
-- [Epic Online Services overlay](#epic-online-services-overlay)
-- [Using the Rust library](#using-the-rust-library)
-- [Using epicdl from Quark](#using-epicdl-from-quark)
-- [Files and paths](#files-and-paths)
-- [Machine-readable output](#machine-readable-output)
+- [Quick start](#quick-start)
+- [Command reference](#command-reference)
+- [Use it as a Rust library](#use-it-as-a-rust-library)
+- [Quark integration](#quark-integration)
+- [How a download works](#how-a-download-works)
+- [Files and state](#files-and-state)
+- [Cloud save rules](#cloud-save-rules)
+- [Achievements and playtime rules](#achievements-and-playtime-rules)
 - [Security](#security)
-- [Architecture](#architecture)
-- [Known limitations](#known-limitations)
+- [Troubleshooting](#troubleshooting)
 - [Development](#development)
-- [Licence](#licence)
+- [Limitations](#limitations)
+- [License and credits](#license-and-credits)
 
 ---
 
 ## Why this project exists
 
-Quark used Legendary for every Epic action that needed more than a token:
+Quark used the Python [Legendary](https://github.com/legendary-gl/legendary)
+CLI for every Epic action that needed more than a token. That forced Quark to:
 
-| Action | Before | With `epicdl` |
-| --- | --- | --- |
-| Sign in | Quark OAuth + Legendary `user.json` | `epicdl` session, with one-command Legendary import |
-| Owned library | `legendary list --csv` and parsed CSVs | native assets + catalog API |
-| Install | `legendary install` subprocess | native chunk downloader |
-| Launch | `legendary launch --json` | native launch parameters, exchange code included |
-| Achievements | `legendary achievements --json` | native GraphQL merge |
-| Playtime | Quark reads Legendary's token file | native library-service call |
-| Cloud saves | `legendary sync-saves` | native manifest/chunk save sync |
-| EOS overlay | `legendary eos-overlay` | native overlay install + Wine registry |
+- require a Python interpreter and a downloaded zipapp;
+- start a process for every library, install, launch and save operation;
+- parse human-readable stdout for progress, sizes and errors;
+- keep two Epic sessions: Quark's OAuth account and Legendary's `user.json`;
+- duplicate Epic library and playtime calls in Rust because the CLI did not
+  expose them cleanly.
 
-The rewrite removes the external project from Quark's dependency graph. Quark links the crate,
-holds one `EpicProvider` in its state, and gets the same data as typed Rust values or compatible
-JSON. See [Using epicdl from Quark](#using-epicdl-from-quark) and
+`epicdl-quarked` removes that coupling. The library owns the whole Epic session,
+owned library, manifests, chunk downloads, cloud saves, achievements, playtime
+and the EOS overlay. Quark can depend on it directly, and the CLI stays
+available for debugging and for users who do not want a Rust dependency.
+
+The complete migration plan is in
 [docs/QUARK-INTEGRATION.md](docs/QUARK-INTEGRATION.md).
-
-The CLI still exists for debugging, scripts and headless systems. It is not required for Quark.
 
 ---
 
 ## Features
 
-### Accounts and library
-
-- Epic OAuth sign-in with an authorization code from Epic's own login page.
-- Automatic access-token refresh; refresh tokens are rotated and saved atomically.
-- Migration from an existing Quark/Legendary `user.json` (`epicdl auth import-legendary`).
-- Owned Windows library from Epic's launcher assets endpoint.
-- Batched catalog metadata (title, images, cloud-save folder, categories) with an on-disk cache.
-- JSON output for every query command.
-
-### Games, installation and integrity
-
-- Native Epic binary manifest parser: metadata, chunk list, file list, custom fields, symlinks,
-  install tags signed as executable.
-- Manifest versions 18 to 24, including **encrypted manifests** (feature level 24) and
-  **encrypted chunks** (feature level 22+).
-- Concurrent chunk downloader with retries, per-chunk SHA-1 verification and bounded memory.
-- Files are assembled with positional writes; every unique chunk is fetched once.
-- Install, update, verify, repair and uninstall.
-- Update reuses the existing install path and removes files that the new build dropped.
-- Path traversal protection for every manifest filename and symlink.
-- Full install is recorded in a local registry and a per-game metadata file.
-
-### Launch
-
-- Fresh Epic exchange code for online play.
-- Ownership token (`-epicovt`) for the titles that require it.
-- Account id, display name, sandbox, locale and `-EpicPortal` arguments.
-- `--offline` mode for games that allow it.
-- Quark builds its Proton/umu command; `epicdl` supplies the arguments and the working directory.
-
-### Cloud saves
-
-- Lists Epic cloud save versions, newest first.
-- Downloads a save and restores file modification times from the save timestamp.
-- Packs and uploads a local folder as a new Epic save version.
-- Two-way sync: local newer uploads, cloud newer downloads, timestamps within 60 seconds are in sync.
-- Resolves Epic folder templates (`{appdata}`, `{userdir}`, `{usersavedgames}`, `{userprofile}`,
-  `{installdir}`, `{epicid}`, `{locallow}`, `{roaming}`) against a Wine/Proton prefix.
-- Reads `Shell Folders` from `user.reg`, and falls back to Proton's `drive_c/users/steamuser` layout.
-- Honours `CloudIncludeList` and `CloudExcludeList`.
-- Copies the local folder to `save-backups/` before a download replaces it.
-
-### Achievements and playtime
-
-- Merges Epic achievement definitions with the player's unlock records.
-- Unlocked/locked names, descriptions, icons, rarity, XP, tier progress and unlock date.
-- Hidden achievements keep Epic's masked name until unlocked.
-- Playtime comes from Epic's library service; no local estimate is invented.
-
-### EOS overlay
-
-- Installs the Epic Online Services overlay through the same verified downloader.
-- Enables it per Wine/Proton prefix through `HKCU\Software\Epic Games\EOS`.
-- Detects an overlay already installed inside a prefix by the Epic Games Launcher.
-
-### Quark integration
-
-- `epicdl::quark::EpicProvider`: one object for Quark's Epic provider.
-- `QuarkProviderGame`, `QuarkCapability`, `QuarkAchievementInfo` serialize with Quark's exact field
-  and enum shapes.
-- Progress and cancellation are passed as callbacks (`ProgressSink`, `CancelToken`).
-- No managed-tool download, no Python, no `legendary` executable.
+| Area | What it does |
+| --- | --- |
+| Authentication | Epic authorization code, automatic refresh, atomic `0600` session, Legendary/Quark `user.json` import |
+| Library | Owned Windows apps, batched catalog metadata, covers, cloud-save metadata and an on-disk cache |
+| Manifests | Binary Epic manifests 18–24, encrypted manifests, encrypted chunks, full file and chunk lists |
+| Downloads | Concurrent chunks, retries on every CDN, SHA-1 verification, bounded memory, positional writes |
+| Install | Install, update, verify, repair and safe uninstall, with a local registry and per-game state |
+| Launch | Exchange code, ownership token, sandbox, account, locale and deployment arguments |
+| Cloud saves | List, download, upload, two-way sync, backups, Wine/Proton `Shell Folders`, include/exclude filters |
+| Achievements | Definition and player-record merge, hidden rows, progress, rarity, icons and XP |
+| Playtime | Reads the value Epic publishes for the app; does not invent local time |
+| EOS overlay | Install once, enable or disable per Wine prefix, detect a Launcher copy in the prefix |
+| Quark | `EpicProvider` and serialized types that match Quark's provider model |
+| CLI | Typed errors, JSON output, JSON-lines progress on stderr and cooperative cancellation |
 
 ### Not included
 
-- Delta patching. Updates download the new build's chunks; there is no reuse of the old build.
-- Automatic DLC installation. Quark already used `--skip-dlcs`; DLC apps are filtered from the
-  library like before.
-- Ubisoft Connect / EA App activation. Those titles have no Epic download and are refused.
-- Epic Games Launcher import/export (`egl-sync`), CrossOver support and Vulkan overlay layers.
-- A GUI. Quark is the GUI.
-
----
-
-## Requirements
-
-**To run**
-
-- Linux x86_64 (glibc 2.17+ or the static release binary).
-- Network access to Epic's public services and CDN.
-- Wine, Proton or umu-launcher *only to play* Windows games. `epicdl` does not bundle them.
-
-**To build**
-
-- Rust 1.85 or newer.
-- A C toolchain (`gcc` or `musl-gcc`).
-- No OpenSSL development package: TLS uses `rustls`.
+- Delta patching. An update downloads the new build's chunks.
+- Automatic DLC installation. Base games only, like Quark's old `--skip-dlcs`.
+- Ubisoft Connect / EA App activation. Those titles are refused.
+- EGL import/export, CrossOver support and Vulkan overlay layers.
+- A GUI. This is a library plus a CLI.
 
 ---
 
 ## Install
 
-### Release binary
+### Prebuilt binary
 
-Download the archive from the latest release and verify it:
+The release artifact is a static musl executable:
 
-```shell
-sha256sum -c epicdl-0.1.0-linux-x86_64.tar.gz.sha256
-tar -xzf epicdl-0.1.0-linux-x86_64.tar.gz
-install -Dm755 epicdl-0.1.0-linux-x86_64/epicdl ~/.local/bin/epicdl
-epicdl --version
+```text
+dist/epicdl-quarked-linux-x86_64
+dist/epicdl-quarked-linux-x86_64.sha256
 ```
 
-The release is a static musl build: it runs without a Rust toolchain and without Python.
+Download both files from the GitHub release, then:
+
+```bash
+sha256sum -c epicdl-quarked-linux-x86_64.sha256
+install -Dm755 epicdl-quarked-linux-x86_64 ~/.local/bin/epicdl
+epicdl --version
+# 0.1.1
+```
+
+A release is published by pushing a tag that matches the Cargo version:
+
+```bash
+git tag v0.1.1
+git push origin v0.1.1
+```
+
+The `Release` workflow runs the tests, builds the musl binary, writes the
+checksum and attaches both files to the GitHub release. A push to the `release`
+branch does the same and creates the tag from `Cargo.toml`; use it when
+protected tag pushes are unavailable.
+
+It runs on any x86_64 Linux distribution with no shared libraries, no Python and
+no Rust installation.
 
 ### Build from source
 
-```shell
-git clone https://github.com/Matheotaku4/epicdl-quarked.git
-cd epicdl-quarked
-cargo build --release --locked
+Requirements: Rust 1.85 or newer, a C compiler (for `ring`), and the usual
+build tools.
+
+```bash
+cargo build --release
 ./target/release/epicdl --version
 ```
 
-Static build:
+### Reproducible static build
 
-```shell
-rustup target add x86_64-unknown-linux-musl
-sudo apt-get install musl-tools
-cargo build --release --locked --target x86_64-unknown-linux-musl
+The release script builds the static target and writes the checksum:
+
+```bash
+./scripts/build-release.sh
 ```
 
-### Try it without an account
+The script finds `x86_64-linux-musl-gcc` or `musl-gcc`. To choose a compiler:
 
-```shell
-epicdl status
-epicdl --help
-epicdl install --help
+```bash
+MUSL_CC=x86_64-linux-musl-gcc ./scripts/build-release.sh
 ```
+
+Without a musl toolchain, use the dynamically linked GNU build:
+
+```bash
+TARGET=x86_64-unknown-linux-gnu ./scripts/build-release.sh
+```
+
+The output is always `dist/epicdl-quarked-linux-x86_64`.
 
 ---
 
-## First run: sign in
+## Quick start
 
-`epicdl` signs in with Epic's normal authorization-code flow. No password ever passes through
-`epicdl` or Quark.
+### 1. Sign in
 
-```shell
+```bash
 epicdl auth url
 ```
 
-1. Open the printed URL.
-2. Sign in with Epic.
-3. The page shows a JSON response. Copy the `authorizationCode` value.
-4. Run:
+Open the printed URL, sign in with Epic, copy the `authorizationCode` value, then:
 
-```shell
-epicdl auth login --code "PASTE_THE_CODE"
-```
-
-Or let the command prompt you:
-
-```shell
-epicdl auth login
-```
-
-Check the result without printing tokens:
-
-```shell
+```bash
+epicdl auth login --code 'THE_CODE'
 epicdl auth status
 ```
 
-### Migrate from Quark or Legendary
+The session is stored at `$XDG_CONFIG_HOME/epicdl/session.json`
+(`~/.config/epicdl/session.json` when `XDG_CONFIG_HOME` is unset) with mode
+`0600`.
 
-If Quark already wrote a session for Legendary, import it. No second sign-in is needed:
+An existing Quark or Legendary session can be imported without a new sign-in:
 
-```shell
+```bash
 epicdl auth import-legendary
 ```
 
-The importer checks, in order:
+### 2. Find the app
 
-1. `$EPICDL_LEGENDARY_SESSION`
-2. `~/.config/quark/legendary/user.json`
-3. `$LEGENDARY_CONFIG_PATH/user.json`
-4. `~/.config/legendary/user.json`
+```bash
+epicdl list
+epicdl list --json | jq '.[] | select(.title | test("world of goo"; "i"))'
+```
 
-Tokens are stored in `~/.config/epicdl/session.json` with mode `0600`.
+Commands accept the display title or the exact app name. The app name is the
+stable id used by Epic.
 
-### Sign out
+### 3. Inspect the game
 
-```shell
-epicdl auth logout
+```bash
+epicdl info "world of goo"
+```
+
+`info` shows the title, app name, namespace, catalog item, build version, cloud
+save folder and cover.
+
+### 4. Install
+
+```bash
+epicdl install "world of goo" --base-path "$HOME/Games"
+```
+
+The game is written to `$HOME/Games/<FolderName or sanitized title>`. Progress
+is printed on stderr; the result on stdout.
+
+### 5. Launch
+
+Print the parameters for Quark's Proton runner:
+
+```bash
+epicdl launch "world of goo" --json
+```
+
+Or start it directly through Wine:
+
+```bash
+epicdl launch "world of goo" --run --wine /usr/bin/wine
+```
+
+### 6. Cloud saves
+
+Epic stores saves as a manifest plus chunks. Quark passes the prefix it uses:
+
+```bash
+epicdl saves sync "world of goo" --prefix "$HOME/.local/share/quark/prefixes/world-of-goo"
+```
+
+`sync` uploads when the local folder is newer, downloads when the cloud version
+is newer, and backs up the local folder before it replaces or removes files.
+
+### 7. Achievements, playtime and overlay
+
+```bash
+epicdl achievements "world of goo"
+epicdl playtime "world of goo"
+
+epicdl overlay install
+epicdl overlay enable "$HOME/.local/share/quark/prefixes/world-of-goo"
 ```
 
 ---
 
-## Commands
+## Command reference
 
-| Command | What it does |
+Global options work before or after the subcommand:
+
+| Option | Meaning |
 | --- | --- |
-| `epicdl auth url` | Print the Epic login URL. |
-| `epicdl auth login [--code CODE]` | Exchange an authorization code. |
-| `epicdl auth import-legendary` | Reuse Quark's or Legendary's session. |
-| `epicdl auth status` | Show the account and token state. |
-| `epicdl auth logout` | Delete the local session. |
-| `epicdl list [--refresh]` | List owned Windows games. |
-| `epicdl info APP` | Show metadata, version, cloud-save folder and cover. |
-| `epicdl install APP [OPTIONS]` | Download and install a game. |
-| `epicdl update APP` | Install a newer build, or report that it is current. |
-| `epicdl list-installed` | List games installed by `epicdl`. |
-| `epicdl verify APP` | Hash installed files against the manifest. |
-| `epicdl repair APP` | Re-download only the broken files. |
-| `epicdl uninstall APP [--keep-files]` | Remove a game and its record. |
-| `epicdl launch APP` | Print launch parameters. |
-| `epicdl launch APP --run --wine WINE` | Start the game through Wine. |
-| `epicdl achievements APP` | Show achievement progress. |
-| `epicdl playtime APP` | Show Epic playtime. |
-| `epicdl saves list APP` | List cloud save versions. |
-| `epicdl saves download APP` | Download the newest cloud save. |
-| `epicdl saves upload APP` | Upload the local save folder. |
-| `epicdl saves sync APP` | Upload or download, whichever is newer. |
-| `epicdl saves delete APP --keep N` | Delete old cloud save versions. |
-| `epicdl overlay install` | Install the EOS overlay. |
-| `epicdl overlay enable PFX` | Enable the overlay in a Wine prefix. |
-| `epicdl overlay disable PFX` | Remove the overlay registration. |
-| `epicdl overlay status [PFX]` | Show overlay state. |
-| `epicdl status` | Account, paths, install count and overlay state. |
+| `--json` | Emit machine-readable JSON where the command supports it |
+| `-v`, `--verbose` | Verbose logs on stderr |
+| `-V`, `--version` | Print `epicdl <version>` |
+| `-h`, `--help` | Print help |
 
-All commands accept `--json` for machine-readable output. Progress is written to stderr, never
+Exit status: `0` on success, `1` on any error. Errors are written to stderr as
+`error: ...`. Progress is written to stderr as one JSON object per line, never
 mixed with the result on stdout.
 
----
+### `auth`
 
-## Installing and updating games
+| Command | Effect |
+| --- | --- |
+| `epicdl auth url` | Print the Epic login URL |
+| `epicdl auth login [--code CODE]` | Exchange a code; without `--code`, read it from stdin |
+| `epicdl auth code CODE` | Exchange a code without writing a prompt |
+| `epicdl auth import-legendary` | Read Quark's or Legendary's `user.json` and save a session |
+| `epicdl auth status` | Show the account and expiry state without tokens |
+| `epicdl auth logout` | Delete the local session |
 
-```shell
-epicdl list
-epicdl info "world of goo"
-epicdl install "world of goo" --base-path ~/Games
+The importer checks `$EPICDL_LEGENDARY_SESSION`,
+`~/.config/quark/legendary/user.json`, `$LEGENDARY_CONFIG_PATH/user.json` and
+`~/.config/legendary/user.json`.
+
+### `list` and `info`
+
+```bash
+epicdl list [--refresh]
+epicdl info <APP>
 ```
 
-Install options:
+`list` reads Epic's launcher assets and batches catalog metadata 20 apps at a
+time. `--refresh` ignores the metadata cache for this run. DLC and mod app
+entries are filtered out; the library is the base games the account owns.
 
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `--base-path PATH` | `~/Games` (`install_dir`) | Root that contains the game folder. |
-| `--folder NAME` | catalog `FolderName` or title | Override the folder name. |
-| `--workers N` | 8 | Concurrent chunk downloads (1–32). |
-| `--force` | off | Re-download even when the build is current. |
-| `--verify` | off | Hash every file after installation. |
+`info` always prints one object with `--json`; without it, a short readable
+summary.
 
-The install flow:
+### `install`, `update`, `uninstall`
 
-1. Fetch the launcher asset for the app (namespace and catalog item).
-2. Download the binary manifest from the first working CDN and check its SHA-1.
-3. Parse the manifest and decrypt encrypted manifests with the launcher secrets.
-4. Create and size the target files.
-5. Download each unique chunk with retries, verify its SHA-1, then write all file parts.
-6. Set executable bits, create symlinks, remove files dropped by the new build.
-7. Write `.epicdl/manifest.bin`, `.epicdl/install.json` and the install registry entry.
-
-An interrupted install leaves partial files but no registry entry. Running `epicdl install APP`
-again truncates and retries. `epicdl repair APP` is the targeted option when the game is already
-recorded.
-
-### Update
-
-```shell
-epicdl update "world of goo"
+```bash
+epicdl install <APP> [options]
+epicdl update  <APP> [options]
+epicdl uninstall <APP> [--keep-files]
 ```
 
-`update` compares the installed version with Epic's current asset build. If they match, it does
-nothing. Otherwise it reuses the original install root and folder and downloads the new build.
-Files that disappeared from the new manifest are deleted after the new files are written.
+| Option | Meaning |
+| --- | --- |
+| `--base-path <PATH>` | Root that contains the game folder; default is `install_dir` |
+| `--folder <NAME>` | Override the folder name |
+| `--workers <N>` | Concurrent chunk downloads, 1–32 |
+| `--force` | Reinstall even when the build is current |
+| `--verify` | Hash every file after installation |
 
-### Verify and repair
+`update` compares the installed build with Epic's current asset build. If they
+match, it does nothing. Otherwise it reuses the original install root and folder
+and replaces the build. `install` is also the update path.
 
-```shell
-epicdl verify "world of goo"
-epicdl repair "world of goo"
+An interrupted install leaves partial files but no registry entry. Running the
+same command again truncates changed files and retries. `uninstall` refuses to
+delete the install root, the home directory, or an ancestor of home.
+
+### `launch`
+
+```bash
+epicdl launch <APP> [--offline] [--json]
+epicdl launch <APP> --run --wine <WINE> [--extra ARG]...
 ```
 
-`verify` checks every file's SHA-1 against the stored manifest and reports missing files,
-corrupted files and wrong symlinks. `repair` downloads only the chunks used by the broken files.
+The JSON result has `game_parameters`, `egl_parameters`, `game_executable`,
+`game_directory`, `working_directory`, account identity, sandbox, offline state
+and ownership-token state.
 
-`verify --json` returns:
+> `--json` includes the short-lived exchange code. Treat the output as sensitive
+> and do not paste it into issues.
+
+Quark builds the Proton/umu command and appends `game_parameters` then
+`egl_parameters` after the executable.
+
+### `verify` and `repair`
+
+```bash
+epicdl verify <APP> [--json]
+epicdl repair <APP> [--json]
+```
+
+`verify` hashes every file against the stored manifest and reports missing files,
+corrupted files and wrong symlinks. `repair` downloads only the chunks used by
+the broken files.
 
 ```json
 {
@@ -356,250 +356,81 @@ corrupted files and wrong symlinks. `repair` downloads only the chunks used by t
 }
 ```
 
-### Uninstall
+### Cloud saves
 
-```shell
-epicdl uninstall "world of goo"
-epicdl uninstall "world of goo" --keep-files
+```bash
+epicdl saves list     <APP>
+epicdl saves download <APP> [--manifest NAME] [--backup]
+epicdl saves upload   <APP>
+epicdl saves sync     <APP> [--force-upload|--force-download] [--dry-run]
+epicdl saves delete   <APP> [--keep N]
 ```
 
-Deletion is confined to the install root recorded at install time. A game folder cannot be the
-root itself, the home directory or one of its parents.
+Shared options:
+
+| Option | Meaning |
+| --- | --- |
+| `--prefix <PATH>` | Wine/Proton prefix used to resolve Windows folder tokens |
+| `--path <PATH>` | Absolute host save folder, overriding the metadata |
+| `--backup` | Copy the local folder before a direct download replaces it |
+| `--force-upload` | Upload even when the cloud version looks newer |
+| `--force-download` | Download even when the local folder looks newer |
+| `--dry-run` | Print the decision without touching files |
+
+`sync` always takes a backup when a download may replace or remove files. The
+`--backup` flag adds the same backup to a direct `download`.
+
+### Achievements and playtime
+
+```bash
+epicdl achievements <APP> [--json]
+epicdl playtime <APP> [--json]
+```
+
+Achievements merge Epic's definitions with the player's unlock records. Playtime
+is a single `u64` in seconds from Epic's library service.
+
+### Overlay and status
+
+```bash
+epicdl overlay install [--path PATH]
+epicdl overlay enable  <PREFIX>
+epicdl overlay disable <PREFIX>
+epicdl overlay status  [PREFIX]
+epicdl status [--json]
+```
+
+`enable` accepts either the shared overlay install or a copy the Epic Games
+Launcher created inside the prefix. The prefix must contain `user.reg`; start the
+game once if it does not.
 
 ---
 
-## Launching games
+## Use it as a Rust library
 
-`epicdl` prepares the same arguments the Epic Games Launcher gives a game:
-
-```
--AUTH_LOGIN=unused
--AUTH_PASSWORD=<short-lived exchange code>
--AUTH_TYPE=exchangecode
--epicapp=<app name>
--epicenv=Prod
--EpicPortal
--epicusername=<display name>
--epicuserid=<account id>
--epiclocale=<locale>
--epicsandboxid=<namespace>
-[-epicdeploymentid=<deployment>]
-[-epicovt=<ownership token file>]
-```
-
-Machine-readable launch data for Quark's Proton runner:
-
-```shell
-epicdl launch "world of goo" --json
-```
-
-```json
-{
-  "game_parameters": [],
-  "egl_parameters": ["-AUTH_LOGIN=unused", "..."],
-  "game_executable": "Binaries/Game.exe",
-  "game_directory": "/home/user/Games/World of Goo",
-  "working_directory": "/home/user/Games/World of Goo/Binaries",
-  "account_id": "…",
-  "display_name": "…",
-  "namespace": "…",
-  "offline": false,
-  "requires_ot": false,
-  "user_parameters": []
-}
-```
-
-Start it directly through Wine:
-
-```shell
-epicdl launch "world of goo" --run --wine /usr/bin/wine
-```
-
-For Proton, umu-launcher, GameMode, MangoHud or gamescope, use Quark: it builds the command and
-appends the two parameter lists after the executable.
-
-Offline mode:
-
-```shell
-epicdl launch "world of goo" --offline --json
-```
-
-Offline mode sends an empty `AUTH_PASSWORD`. Games that require Epic authentication may refuse to
-start; `info` shows whether the catalog allows offline play.
-
-> `--json` includes the short-lived exchange code. Treat the output as sensitive and do not paste
-> it into issues.
-
----
-
-## Cloud saves
-
-Epic stores a cloud save as a normal manifest plus chunks:
-
-```
-savesync/<account>/<app>/manifests/2026.01.02-03.04.05.manifest
-savesync/<account>/<app>/ChunksV4/<group>/<hash>_<guid>.chunk
-```
-
-### List
-
-```shell
-epicdl saves list "world of goo"
-```
-
-### Sync
-
-```shell
-epicdl saves sync "world of goo"
-```
-
-The command resolves the save folder from the game's `CloudSaveFolder` metadata and the current
-Wine/Proton prefix, then:
-
-- local folder empty, cloud has a save → **download**
-- local save newer than the newest cloud manifest → **upload**
-- cloud newer than the local folder → **download**
-- timestamps less than 60 seconds apart → **already in sync**
-
-`sync` always backs up the local folder before a download replaces files, because it can also
-remove files that the cloud version no longer lists. The backup goes to
-`~/.local/share/epicdl/save-backups/<app>/<timestamp>/`. A direct `saves download --backup`
-creates the same backup.
-
-### Prefix resolution
-
-Pass the prefix Quark is using:
-
-```shell
-epicdl saves sync "world of goo" --prefix ~/.local/share/quark/prefixes/world-of-goo
-```
-
-If `--prefix` is absent, `epicdl` reads in order:
-
-1. `$WINEPREFIX`
-2. `$STEAM_COMPAT_DATA_PATH/pfx`
-3. `~/.wine`, when it exists
-
-Inside the prefix, `epicdl` reads
-`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders` from `user.reg`.
-Without a registry it uses `drive_c/users/<user>/AppData/Local`, `Documents`, `Saved Games` and
-`AppData/Roaming`.
-
-Example game metadata: `CloudSaveFolder = {appdata}/World of Goo/Saves` becomes
-`<prefix>/drive_c/users/steamuser/AppData/Local/World of Goo/Saves`.
-
-### Download, upload, force
-
-```shell
-epicdl saves download "world of goo" --backup
-epicdl saves download "world of goo" --manifest 2026.01.02-03.04.05.manifest
-epicdl saves upload "world of goo"
-epicdl saves sync "world of goo" --force-download
-epicdl saves sync "world of goo" --force-upload
-epicdl saves sync "world of goo" --dry-run
-```
-
-`--path` overrides the save folder with an absolute host path. It is useful for games whose
-metadata is missing or wrong:
-
-```shell
-epicdl saves sync "world of goo" --path "/mnt/games/prefix/drive_c/users/steamuser/AppData/Local/World of Goo"
-```
-
-### Filters
-
-Epic's `CloudIncludeList` and `CloudExcludeList` are applied while packing. Patterns are suffixes,
-directory prefixes (`Saves/`) or shell wildcards (`*.sav`). To preview the selection, use the
-library's `saves::package_preview`.
-
----
-
-## Achievements and playtime
-
-```shell
-epicdl achievements "world of goo"
-epicdl achievements "world of goo" --json
-```
-
-```
-52 / 120 achievements unlocked
-[x] First steps (81.2%)
-    Move for the first time.
-[ ] Collector (12.0%)
-    Collect five objects.
-```
-
-The data is merged from Epic's two GraphQL queries:
-
-- definitions: names, descriptions, icons, rarity, XP, hidden flag
-- player records: unlocked flag, progress, unlock date
-
-A game without achievements returns a clear error; a new account with no player record shows all
-achievements locked.
-
-```shell
-epicdl playtime "world of goo"
-epicdl playtime "world of goo" --json
-```
-
-Playtime is the value Epic publishes for the artifact. `epicdl` does not add local session time.
-
----
-
-## Epic Online Services overlay
-
-The overlay is a separate Epic download (app `98bc04bc842e4906993fd6d6644ffb8d`). Install it once,
-then enable it in each prefix:
-
-```shell
-epicdl overlay install
-epicdl overlay enable ~/.local/share/quark/prefixes/world-of-goo
-```
-
-Check it:
-
-```sh
-epicdl overlay status ~/.local/share/quark/prefixes/world-of-goo
-```
-
-`enable` writes:
-
-```reg
-[Software\\Epic Games\\EOS]
-"OverlayPath"="Z:/home/user/.local/share/epicdl/tools/eos_overlay"
-```
-
-Remove the registration:
-
-```shell
-epicdl overlay disable ~/.local/share/quark/prefixes/world-of-goo
-```
-
-The overlay must be installed before it can be enabled. The prefix must contain `user.reg`; start
-the game once if it does not.
-
----
-
-## Using the Rust library
-
-Add the crate from Git while the project is not on crates.io:
+Add the crate. A path dependency is shown; a git dependency on a tag works the
+same way.
 
 ```toml
 [dependencies]
-epicdl = { git = "https://github.com/Matheotaku4/epicdl-quarked", tag = "v0.1.0" }
+epicdl = { path = "../epicdl-quarked" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 
 ```rust
+use epicdl::config::Config;
 use epicdl::quark::EpicProvider;
-use epicdl::util::{no_progress, CancelToken};
-use epicdl::Config;
 
 #[tokio::main]
-async fn main() -> epicdl::Result<()> {
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let provider = EpicProvider::new(Config::discover()?).await?;
-    for game in provider.sync_owned(true).await? {
-        println!("{} ({})", game.title, game.key.product_id);
+
+    for game in provider.sync_owned(false).await? {
+        println!("{} {}", game.key.product_id, game.title);
     }
+
+    let installed = provider.sync_installed().await?;
+    println!("{} installed games", installed.len());
     Ok(())
 }
 ```
@@ -608,95 +439,93 @@ Install with progress and cancellation:
 
 ```rust
 use epicdl::install::InstallOptions;
-use epicdl::util::{ProgressEvent, CancelToken};
+use epicdl::util::{CancelToken, ProgressSink};
 use std::sync::Arc;
 
-let progress = Arc::new(|event: ProgressEvent| {
-    // Forward to Quark's transfer list: stage, percent, bytes, speed.
-    println!("{:?} {}/{}", event.stage, event.downloaded_bytes, event.total_bytes);
+let mut options = InstallOptions::from_config(provider.api().config());
+options.base_path = "/home/me/Games".into();
+
+let progress: ProgressSink = Arc::new(|event| {
+    println!("{} {:?} {}", event.stage, event.percent(), event.speed_text().unwrap_or_default());
 });
-let cancel = CancelToken::new();
-provider
-    .install("world of goo", InstallOptions::from_config(provider.api().config()), progress, cancel)
+
+let result = provider
+    .install("AppName", options, progress, CancelToken::new())
     .await?;
+println!("{} is ready", result.installed.title);
 ```
 
-Full API: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the rustdoc comments in `src/`.
+`EpicProvider` exposes sync, install, install size, verify, repair, uninstall,
+launch parameters, achievements, playtime, save target, save sync and overlay
+methods. The Quark-shaped structs are in `epicdl::quark`.
+
+An executable example is in [`examples/quark_provider.rs`](examples/quark_provider.rs).
 
 ---
 
-## Using epicdl from Quark
+## Quark integration
 
-Quark should depend on the crate and keep one `EpicProvider` in its state. The current
-`src/providers/legendary.rs` adapter and the managed Legendary tool can then be deleted.
+Recommended: depend on the crate and delete the subprocess adapter. The library
+covers every Epic operation Quark performs, including the library and playtime
+code that currently duplicates Epic endpoints in Rust.
 
-```toml
-# quark/Cargo.toml
-epicdl = { git = "https://github.com/Matheotaku4/epicdl-quarked", tag = "v0.1.0" }
-```
+Short term, the static `epicdl` binary is a drop-in replacement: point Quark's
+managed tool or provider path at this repository's release asset and stop
+wrapping it with `python3`.
 
-```rust
-// src/providers/epic.rs
-use epicdl::quark::{EpicProvider, QuarkProviderGame};
-
-pub struct EpicState {
-    provider: EpicProvider,
-}
-
-impl EpicState {
-    pub async fn sync(&self) -> Result<Vec<QuarkProviderGame>, String> {
-        self.provider
-            .sync_owned(false)
-            .await
-            .map_err(|error| error.to_string())
-    }
-}
-```
-
-`QuarkProviderGame` has the same field names and JSON shapes as Quark's `ProviderGame`; the
-migration guide shows the four-line `From` conversion. Replace the old subprocess calls:
-
-| Quark today | `epicdl` |
-| --- | --- |
-| `LegendaryAdapter::sync_owned` | `provider.sync_owned(refresh)` |
-| `LegendaryAdapter::sync_installed` | `provider.sync_installed()` |
-| `LegendaryAdapter::install_args` + runner | `provider.install(...)` |
-| `LegendaryAdapter::launch_parameters` | `provider.launch_parameters(...)` |
-| `achievements::epic_achievements` | `provider.achievements(...)` |
-| `playtime::fetch` | `provider.playtime(...)` |
-| `cloud_saves::sync_epic` | `provider.save_target(prefix)` / `provider.sync_saves(...)` |
-| EOS overlay commands | `provider.install_overlay(...)` / `enable_overlay(prefix)` |
-
-Quark's existing OAuth screen can keep working. Write its session into `epicdl` with
-`provider.api().set_session(epicdl::Session { ... })`, or let `epicdl` import Legendary's
-`user.json` once. Read [docs/QUARK-INTEGRATION.md](docs/QUARK-INTEGRATION.md) for the complete
-patch plan, type conversion and test checklist.
+See [docs/QUARK-INTEGRATION.md](docs/QUARK-INTEGRATION.md) for the current
+coupling analysis, file-by-file migration, compatibility matrix and rollout
+plan.
 
 ---
 
-## Files and paths
+## How a download works
 
-| Path | Contents |
+1. The account's launcher assets are read from Epic's public API.
+2. Catalog metadata is fetched in batches and cached per app.
+3. The manifest URL, CDN roots, SHA-1 and encryption secrets come from the
+   launcher asset response.
+4. The binary manifest is downloaded, hash-checked, parsed and decrypted when
+   needed.
+5. Paths are sanitized; absolute paths, `..`, drive letters and escaping
+   symlinks are rejected.
+6. Every unique chunk is planned once, even when several files use it.
+7. Chunks are downloaded with a bounded worker pool, retried on every CDN base
+   URL, SHA-1 checked and written at their exact file offsets.
+8. Executable bits and read-only flags are applied, and files dropped by a new
+   build are removed.
+9. An unencrypted copy of the manifest is stored in `.epicdl/manifest.bin`, so
+   `verify` and `repair` work without launcher secrets.
+10. The install is recorded in the local registry and in
+    `.epicdl/install.json`.
+
+There is no global shared manifest cache and no Python process.
+
+---
+
+## Files and state
+
+| Path | Purpose |
 | --- | --- |
-| `~/.config/epicdl/session.json` | Epic OAuth session, mode `0600`. |
-| `~/.config/epicdl/config.json` | Install root, workers, locale, country, label, CDN option. |
-| `~/.local/share/epicdl/installed.json` | Install registry. |
-| `~/.local/share/epicdl/metadata/` | Cached catalog metadata per app. |
-| `~/.local/share/epicdl/save-backups/` | Local copies made before a cloud download. |
-| `~/.local/share/epicdl/tools/eos_overlay/` | EOS overlay files. |
-| `~/.cache/epicdl/ovt/` | Short-lived ownership token files. |
-| `<game>/.epicdl/manifest.bin` | Manifest used by `verify` and `repair`. |
-| `<game>/.epicdl/install.json` | Per-game install record. |
+| `$XDG_CONFIG_HOME/epicdl/session.json` | Epic session, mode `0600` |
+| `$XDG_CONFIG_HOME/epicdl/config.json` | Install root, workers, locale, country, label, CDN preference |
+| `$XDG_DATA_HOME/epicdl/installed.json` | Install registry |
+| `$XDG_DATA_HOME/epicdl/metadata/` | Catalog metadata cache per app |
+| `$XDG_DATA_HOME/epicdl/save-backups/` | Local copies made before a cloud download |
+| `$XDG_DATA_HOME/epicdl/tools/eos_overlay/` | EOS overlay files |
+| `$XDG_CACHE_HOME/epicdl/ovt/` | Short-lived ownership token files |
+| `<game>/.epicdl/manifest.bin` | Unencrypted manifest used by `verify` and `repair` |
+| `<game>/.epicdl/install.json` | Per-game install record |
 
 Every path can be moved:
 
 | Variable | Effect |
 | --- | --- |
-| `EPICDL_CONFIG_DIR` | Replaces `~/.config/epicdl`. |
-| `EPICDL_DATA_DIR` | Replaces `~/.local/share/epicdl`. |
-| `EPICDL_CACHE_DIR` | Replaces `~/.cache/epicdl`. |
-| `EPICDL_LEGENDARY_SESSION` | Explicit `user.json` to import. |
-| `EPICDL_CLIENT_ID` / `EPICDL_CLIENT_SECRET` | Override the public Epic launcher credentials. |
+| `EPICDL_CONFIG_DIR` | Replaces `~/.config/epicdl` |
+| `EPICDL_DATA_DIR` | Replaces `~/.local/share/epicdl` |
+| `EPICDL_CACHE_DIR` | Replaces `~/.cache/epicdl` |
+| `EPICDL_LEGENDARY_SESSION` | Explicit `user.json` to import |
+| `EPICDL_CLIENT_ID` / `EPICDL_CLIENT_SECRET` | Override the public Epic launcher credentials |
 
 Settings file:
 
@@ -714,122 +543,194 @@ Settings file:
 }
 ```
 
-`disable_https` downgrades chunk and manifest URLs to HTTP for a LAN cache (for example
-Lancache). It does not affect authenticated API calls. `preferred_cdn` moves matching hosts to the
-front of the CDN list.
+`disable_https` downgrades chunk and manifest URLs to HTTP for a LAN cache. It
+does not affect authenticated API calls. `preferred_cdn` moves matching hosts to
+the front of the CDN list.
 
 ---
 
-## Machine-readable output
+## Cloud save rules
 
-Every command supports `--json`. Results go to **stdout**; progress goes to **stderr** as one JSON
-object per line:
+- Epic's `CloudSaveFolder` is a Windows-style template. `epicdl` resolves
+  `{installdir}`, `{epicid}`, `{appdata}`, `{userdir}`, `{usersavedgames}`,
+  `{userprofile}`, `{locallow}` and `{roaming}` against the prefix.
+- Folder names are read from `Shell Folders` in `user.reg`. Without a registry,
+  the Proton `drive_c/users/<user>` layout is used.
+- `{installdir}` requires an installed game. An explicit `--path` bypasses the
+  registry, so a save can be inspected or restored before installing.
+- The newest cloud manifest is the newest object name under
+  `savesync/<account>/<app>/manifests/`.
+- The local timestamp is the newest matching file modification time. Include and
+  exclude filters apply to both the timestamp and the upload.
+- A local time less than 60 seconds from the cloud time is treated as already in
+  sync. Use `--force-upload` or `--force-download` to override.
+- `sync` mirrors the cloud version and removes local files it no longer lists,
+  but only files that the game's filters would upload again. Excluded logs and
+  caches stay on disk.
+- A backup is always written before a sync download can remove files.
+- Files are written from ordered chunk parts, SHA-1 checked, and given the
+  manifest timestamp so the next sync sees no change.
+- An empty local folder has no files to upload; it returns an error instead of
+  creating an empty cloud version.
+- Uploads skip symlinks. Downloads reject symlinks in the manifest.
 
-```json
-{"event":"progress","stage":"downloading","current":42,"total":610,"downloaded_bytes":50331648,"total_bytes":1503238553,"percent":3.3,"bytes_per_second":8123456,"file":"ChunksV4/42/1234_ABCD.chunk","message":null}
-```
+---
 
-Exit codes:
+## Achievements and playtime rules
 
-- `0` success
-- `1` error (message on stderr)
-
-The CLI prints errors as `error: …`; the Rust API returns `epicdl::Error` variants, so Quark can
-show a translated message without parsing text.
+- Definitions and player records come from two Epic GraphQL queries.
+- A locked hidden achievement keeps Epic's masked name until it is unlocked.
+- `unlocked` counts player records, not definitions. A new account with no
+  records shows every achievement locked.
+- Progress is 0.0–1.0. Rarity is the published percentage when Epic provides it.
+- A game without an achievement definition block returns a clear error.
+- Playtime is the value Epic's library service publishes for the app. Local
+  session time is not added or uploaded.
 
 ---
 
 ## Security
 
-- No password is handled by `epicdl`. Only Epic's OAuth code and tokens.
-- `session.json` and ownership tokens are written atomically with mode `0600`.
-- Tokens are never logged.
-- Manifest filenames, symlink targets and save paths are checked against path traversal.
-- Uninstall refuses to delete outside the recorded install root, the root itself, the home
-  directory or a parent of the home directory.
-- Download URLs must be HTTP(S); chunks and manifests are hash-checked.
-- Cloud-save downloads are SHA-1 checked before they replace local files, and can be backed up.
-- `disable_https` is opt-in and documented; use it only on a trusted LAN.
-- No telemetry. Epic API calls go directly from your machine to Epic.
+- No Epic password is handled. Only the OAuth code and tokens.
+- The session and ownership tokens are written atomically with mode `0600`.
+- Tokens and authorization codes are never logged.
+- Manifest filenames, symlink targets and save paths are checked against path
+  traversal.
+- Uninstall refuses to delete outside the recorded install root, the root
+  itself, the home directory or a parent of the home directory.
+- Download URLs must be HTTP(S); manifests, chunks and save files are
+  hash-checked.
+- Cloud-save downloads are SHA-1 checked before they replace local files, and
+  sync takes a backup first.
+- `disable_https` is opt-in; use it only on a trusted LAN.
+- No telemetry. Epic API calls go directly from the machine to Epic.
 
 Report a vulnerability as described in [SECURITY.md](SECURITY.md).
 
 ---
 
-## Architecture
+## Troubleshooting
 
-```
-Epic services ──HTTP──> api.rs ──> models.rs
-                        │
-          ┌─────────────┼───────────────┬──────────────┬─────────────┐
-          v             v               v              v             v
-       auth.rs      manifest/        install.rs     saves.rs    achievements.rs
-      session      chunk codec      downloader      cloud sync    GraphQL merge
-                                        │
-                                        v
-                                    quark.rs  ──> Quark's Epic provider
-```
+### `Epic session ... sign in again`
 
-- `auth.rs` + `api.rs`: OAuth, refresh, assets, catalog, manifests, GraphQL, playtime, saves.
-- `manifest/`: bounds-checked parser and writer; encrypted manifest/chunk support.
-- `install.rs`: chunk planning, concurrent download, positional file writes, verify/repair,
-  registry and safe uninstall.
-- `saves.rs`: Wine path resolution, packaging, upload, download, sync and backups.
-- `quark.rs`: Quark-shaped data and one provider facade.
-- `main.rs`: CLI only; no business logic.
+The session is missing, expired without a refresh token, or refused by Epic.
+Run `epicdl auth url`, then `epicdl auth login --code ...`. For Quark, check that
+Quark and the CLI use the same `EPICDL_CONFIG_DIR`.
 
-Design notes, format details and the error/cancellation model are in
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+### `... is not in the Epic library`
 
----
+The signed-in account does not own the app, or the app name is a DLC or mod that
+is filtered from the base library. Copy the app name from `epicdl list --json`.
 
-## Known limitations
+### `... is not installed by epicdl`
 
-- **Linux only.** Windows and macOS are out of scope. Windows games run through Wine or Proton.
-- **No delta patching.** An update downloads all chunks of the new build.
-- **No DLC auto-install.** Base games only, matching Quark's old `--skip-dlcs` behaviour.
-- **No Ubisoft/EA activation.** Third-party-managed apps are refused with a clear message.
-- **No EGL import/export, CrossOver, or Vulkan overlay layers.**
-- **Encrypted manifests** are supported only when Epic publishes the matching secrets in the
-  launcher asset response (the normal case). Without a secret, the error names the missing key.
-- **Live validation is pending.** The formats and merge logic are unit-tested; a real Epic account
-  is required to exercise the endpoints end to end.
-- **Concurrent CLI processes** are not file-locked. Quark uses one process with up to three
-  concurrent installs; the registry writes are mutex-protected inside that process.
-- **Cloud-save timestamps** are compared to manifest names, like Legendary/Epic. A machine with a
-  badly wrong clock can choose the wrong side; use `--force-download` or `--force-upload`.
+The local registry has no record, or the install folder was removed. Install the
+game first. `verify`, `repair`, `launch` and `uninstall` need a recorded install.
+
+### `manifest secret ... is missing from the launcher response`
+
+Epic published an encrypted manifest without the key this client expects. The
+error names the key. Retry after a library refresh; if it persists, the build
+cannot be installed until Epic publishes the secret.
+
+### `chunk SHA-1 does not match its header`
+
+The CDN returned a corrupted chunk. The installer retries each CDN base URL a
+few times. Re-run the install: valid files are kept and broken files are
+truncated and fetched again. Use `epicdl repair <APP>` if the install is already
+recorded.
+
+### `the Epic overlay is not installed`
+
+Run `epicdl overlay install` first. `enable` also accepts an overlay copy the
+Epic Games Launcher created in the prefix.
+
+### `... has no user.reg`
+
+Start the game once so the prefix is initialized, then run `overlay enable`
+again. A failure to enable the overlay never blocks the game launch.
+
+### Cloud sync says `none`
+
+The two sides are less than 60 seconds apart. Use `--force-upload` or
+`--force-download` when the clock or the decision is wrong.
+
+### The binary will not start on an old distribution
+
+Use the static musl artifact. The GNU build needs the glibc of the build machine
+or newer.
 
 ---
 
 ## Development
 
-```shell
+```bash
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test --all-targets
-cargo build --release --locked
+cargo build --release
 ```
 
-Tests cover:
+The release workflow is in `.github/workflows/release.yml`. It runs on a `v*`
+tag, checks that the tag matches the Cargo version, runs the tests, builds with
+`scripts/build-release.sh`, and publishes the binary and checksum.
 
-- manifest and chunk round-trips, corruption, traversal
-- encrypted manifest decryption
-- launch argument parsing and ordering
-- install verification, stale-file removal, safe paths
-- cloud-save packaging/reassembly, filters, timestamps, Wine registry and templates
-- achievement merge and Quark type shapes
-- session storage and Legendary import
+The test suite uses synthetic manifests, chunks and cloud saves; no Epic account
+is needed:
 
-The release workflow (`.github/workflows/release.yml`) builds a static
-`x86_64-unknown-linux-musl` binary on every `v*` tag, checks its SHA-256 and publishes the archive
-with generated release notes. A push to the `release` branch does the same and creates the tag from
-`Cargo.toml`; use it when protected tag pushes are unavailable.
+- manifest round-trip, UTF-16 strings, truncation, encryption and GUID order;
+- chunk compression, encryption, SHA-1 rejection and rolling hash;
+- install planning, stale removal, verification, traversal safety and uninstall;
+- cloud-save packaging, filters, Wine registry, templates, decisions and cleanup;
+- launch quoting and executable paths;
+- achievement merge and Quark JSON shapes;
+- session storage and Legendary import.
+
+Release checks:
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test --all-targets
+TARGET=x86_64-unknown-linux-gnu ./scripts/build-release.sh
+```
+
+Design notes: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
 
-## Licence
+## Limitations
+
+- Linux x86_64 only. No Windows or macOS support is planned.
+- Windows game builds only; native Linux builds are not part of Epic's Windows
+  library.
+- No delta patching. Updates download all chunks of the new build.
+- No DLC auto-install, EGL import/export, CrossOver or Vulkan overlay layers.
+- Ubisoft/EA managed titles are refused because they have no Epic download.
+- Live Epic behavior is not part of CI. Epic can change an endpoint without
+  notice; the HTTP layer returns a typed error instead of guessing.
+- Encrypted manifests need the secrets Epic publishes in the launcher response.
+- Concurrent CLI processes are not file-locked. Quark uses one process.
+- The CLI is the compatibility surface. The Rust API may gain fields in a minor
+  release; breaking changes follow semver.
+
+---
+
+## License and credits
 
 MIT. See [LICENSE](LICENSE).
 
-`epicdl` is an independent client. It is not affiliated with Epic Games. Use it only with games
-you own. It does not bypass store protections or DRM.
+Protocol research and behavior compatibility are based on:
+
+- [Legendary](https://github.com/legendary-gl/legendary) (GPL-3.0) — the
+  reference implementation this project reimplements in Rust;
+- [Quark](https://github.com/Matheotaku4/Quark) (MIT) — the target integration
+  and its provider, launch and save expectations;
+- Epic's public launcher services and the community documentation used by both
+  projects.
+
+This repository contains no code copied from Legendary. Command names, JSON
+field names and provider shapes are kept compatible on purpose.
+
+`epicdl` is an independent client. It is not affiliated with Epic Games. Use it
+only with games you own. It does not bypass store protections or DRM.

@@ -65,7 +65,7 @@ In the Quark workspace root `Cargo.toml` (the `quark` library crate):
 
 ```toml
 [dependencies]
-epicdl = { git = "https://github.com/Matheotaku4/epicdl-quarked", tag = "v0.1.0" }
+epicdl = { git = "https://github.com/Matheotaku4/epicdl-quarked", tag = "v0.1.1" }
 ```
 
 Pin a tag or a commit, never a moving branch. `epicdl` is Rust 2021 with MSRV

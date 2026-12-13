@@ -1,4 +1,5 @@
 /target
+/dist/
 .ref/
 *.tmp
 *.part
